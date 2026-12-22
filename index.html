@@ -1,0 +1,1394 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8">
+    <title>noctis.website</title>
+    <!-- Jogo Godot desativado temporariamente (prefetch comentado para não pesar o site)
+    <link rel="prefetch" href="export_web/index.wasm" as="fetch" crossorigin>
+    <link rel="prefetch" href="export_web/index.pck" as="fetch" crossorigin>
+    -->
+    <style>
+      body{
+        margin:0;
+        display:flex;
+        justify-content:center;
+        align-items:center;
+        min-height:100vh;
+        background:black;
+      }
+
+      #container{
+        position:relative;
+        width:min(100vw, calc(100vh * 16 / 9));
+        aspect-ratio:16 / 9;
+        overflow:hidden;
+        background-color:#000000;
+      }
+
+      /* Camadas de fundo pré-carregadas (evita frame preto ao trocar de tela) */
+      .camada-fundo{
+        position:absolute;
+        inset:0;
+        width:100%;
+        height:100%;
+        object-fit:fill;
+        opacity:0;
+        z-index:1;
+        pointer-events:none;
+        will-change:opacity;
+        transition:opacity 0.14s ease;
+      }
+
+      /* Mantém a tela anterior 100% opaca por baixo enquanto a nova entra por cima */
+      .camada-fundo.saindo{
+        opacity:1;
+        z-index:2;
+        transition:none;
+      }
+
+      .camada-fundo.ativa{
+        opacity:1;
+        z-index:3;
+      }
+
+      .camada-fundo.sem-transicao{
+        transition:none;
+      }
+
+      /* Vídeo full-frame exclusivo para os glitches (vhsGLITCH, p3ishGLITCH, contasGLITCH) */
+      #bgGlitchVideo{
+        position:absolute;
+        inset:0;
+        width:100%;
+        height:100%;
+        object-fit:fill;
+        opacity:0;
+        z-index:4;
+        pointer-events:none;
+        will-change:opacity;
+      }
+
+      #bgGlitchVideo.ativo{
+        opacity:1;
+      }
+
+      /* Imagem renderRCA exibida por alguns segundos após o fim de cada vídeo de glitch */
+      #bgRcaImg{
+        position:absolute;
+        inset:0;
+        width:100%;
+        height:100%;
+        object-fit:fill;
+        opacity:0;
+        z-index:5;
+        pointer-events:none;
+        will-change:opacity;
+      }
+
+      #bgRcaImg.ativo{
+        opacity:1;
+      }
+
+      /* Área interna da tela da TV CRT (botões interativos das telas 1, 2 e 4) */
+      #crtScreen{
+        position:absolute;
+        left:25.94%;
+        top:10.46%;
+        width:48.13%;
+        height:62.13%;
+        overflow:hidden;
+        background:transparent;
+        z-index:8;
+        pointer-events:none;
+        clip-path:polygon(
+          0.9% 0.6%, 15% 0.2%, 50% 0%, 85% 0.2%, 99.1% 0.6%,
+          99.7% 1.8%, 99.9% 4%,
+          99.4% 35%, 98.7% 70%, 98.0% 96.5%,
+          97.3% 98.5%, 95% 99.4%, 50% 100%, 5% 99.4%, 2.7% 98.5%,
+          2.0% 96.5%,
+          1.3% 70%, 0.6% 35%, 0.1% 4%,
+          0.3% 1.8%
+        );
+      }
+
+      #botaoPrincipal,
+      .extra{
+        pointer-events:auto;
+      }
+
+      #botaoPrincipal{
+        position:absolute;
+        background:transparent;
+        border:none;
+        outline:none;
+        cursor:pointer;
+        display:none;
+        z-index:20;
+      }
+
+      /* Botões físicos da TV CRT (N, P3, Rato, @) */
+      .menu{
+        position:absolute;
+        background:transparent;
+        border:none;
+        border-radius:6px;
+        cursor:pointer;
+        z-index:30;
+        transition:background 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .menu:hover{
+        background:rgba(255, 255, 255, 0.12);
+        box-shadow:0 0 10px rgba(255, 255, 255, 0.2);
+      }
+
+      .menu:active{
+        background:rgba(0, 0, 0, 0.25);
+        box-shadow:inset 0 2px 6px rgba(0, 0, 0, 0.65);
+      }
+
+      .extra{
+        position:absolute;
+        background:transparent;
+        border:none;
+        outline:none;
+        cursor:pointer;
+        display:none;
+        z-index:20;
+      }
+
+      /* =====================================================================
+         AJUSTE MANUAL DO JOGO NA TELA DA TV (3ª PÁGINA)
+         ---------------------------------------------------------------------
+         1) #jogoTela -> Máscara/recorte do vidro da TV (onde o jogo pode aparecer,
+            cortando tudo que passar da borda da TV):
+            - left / top    : move o recorte da tela para direita (+) / baixo (+)
+            - width / height: largura e altura do vidro da TV
+            - background    : cor de fundo atrás do jogo caso sobre borda
+         2) #jogoFrame -> Posição, tamanho e zoom do JOGO dentro desse vidro:
+            - left / top    : desloca o jogo dentro da TV (aceita valores negativos, ex: -2%)
+            - width / height: estica/encolhe a área do jogo dentro da TV (ex: 96% ou 104%)
+            - transform     : scale(1) dá zoom uniforme a partir do centro (ex: scale(0.95) ou scale(1.05))
+         ===================================================================== */
+      #jogoTela{
+        position:absolute;
+        left:25.94%;      /* posição horizontal do vidro da TV */
+        top:10.46%;       /* posição vertical do vidro da TV */
+        width:48.13%;     /* largura do vidro da TV */
+        height:63.43%;    /* altura do vidro da TV */
+        overflow:hidden;
+        opacity:0;
+        pointer-events:none;
+        z-index:6;
+        will-change:opacity;
+        transition:opacity 0.14s ease;
+        clip-path:polygon(
+          0.3% 0.3%, 15% 0.1%, 50% 0%, 85% 0.1%, 99.7% 0.3%,
+          100% 2.5%,
+          99.3% 35%, 98.5% 70%, 97.6% 97%,
+          96.8% 99%, 93% 99.6%, 50% 100%, 7% 99.6%, 3.2% 99%,
+          2.4% 97%,
+          1.5% 70%, 0.7% 35%,
+          0% 2.5%
+        );
+      }
+
+      /* Sombra interna curva do vidro da TV CRT sobre a tela do jogo */
+      #jogoTela::after{
+        content:"";
+        position:absolute;
+        inset:0;
+        pointer-events:none;
+        box-shadow:inset 0 0 28px 9px rgba(0, 0, 0, 0.82); /* ajuste ou troque por 'none' para tirar a sombra */
+        z-index:20;
+      }
+
+      #jogoTela.ativo{
+        opacity:1;
+        pointer-events:auto;
+      }
+
+      /* Disposição do jogo dentro da tela da TV */
+      #jogoFrame{
+        position:absolute;
+        left:0%;          /* move o jogo na horizontal dentro da TV (ex: 2% ou -2%) */
+        top:0%;           /* move o jogo na vertical dentro da TV (ex: 3% ou -3%) */
+        width:100%;       /* largura do jogo dentro da TV (ex: 96%) */
+        height:100%;      /* altura do jogo dentro da TV (ex: 94%) */
+        transform:scale(1); /* zoom geral do jogo sem mexer em left/top (ex: scale(0.95) ou scale(1.05)) */
+        transform-origin:center center;
+        display:block;
+        border:none;
+        background:#11100e;
+      }
+
+      #menu1{
+        left:26.88%;
+        top:82.59%;
+        width:3.33%;
+        height:5.74%;
+      }
+
+      #menu2{
+        left:31.35%;
+        top:82.59%;
+        width:3.33%;
+        height:5.74%;
+      }
+
+      #menu3{
+        left:35.89%;
+        top:82.59%;
+        width:3.33%;
+        height:5.74%;
+      }
+
+      #menu4{
+        left:40.36%;
+        top:82.59%;
+        width:3.33%;
+        height:5.74%;
+      }
+
+    </style>
+  </head>
+
+  <body>
+    <div id="container">
+      <!-- Camadas de fundo pré-decodificadas na GPU (loop contínuo sem engasgo) -->
+      <canvas id="bgVhs" class="camada-fundo" width="1920" height="1080"></canvas>
+      <canvas id="bgP3ish" class="camada-fundo" width="1920" height="1080"></canvas>
+      <img id="bgJogo" class="camada-fundo" src="VIDEOS/jogoTV.png" alt="">
+      <canvas id="bgContas" class="camada-fundo" width="1920" height="1080"></canvas>
+
+      <!-- Vídeo full-frame para os glitches (vhsGLITCH.mov, p3ishGLITCH.mov, contasGLITCH.mov) -->
+      <video id="bgGlitchVideo" muted playsinline preload="auto"></video>
+
+      <!-- Imagem exibida por alguns segundos logo após cada glitch terminar -->
+      <img id="bgRcaImg" src="VIDEOS/renderRCA.png" alt="">
+
+      <!-- Terceira tela: Jogo Godot 4:3 dentro do vidro da TV CRT (carregado somente sob demanda) -->
+      <div id="jogoTela">
+        <iframe
+          id="jogoFrame"
+          data-src="export_web/index.html"
+          src="about:blank"
+          title="Smilme"
+          allow="autoplay; gamepad; fullscreen 'none'">
+        </iframe>
+      </div>
+
+      <!-- Tela interna da TV CRT (botões interativos das páginas 1, 2 e 4) -->
+      <div id="crtScreen">
+        <!-- Botão que muda de função -->
+        <button id="botaoPrincipal"></button>
+
+        <button class="extra" id="extra1"></button>
+        <button class="extra" id="extra2"></button>
+        <button class="extra" id="extra3"></button>
+        <button class="extra" id="extra4"></button>
+      </div>
+
+      <!-- Menu (4 botões físicos da TV CRT) -->
+      <button class="menu" id="menu1" aria-label="Tela 1 - Canal Noc"></button>
+      <button class="menu" id="menu2" aria-label="Tela 2 - Canal P3ish"></button>
+      <button class="menu" id="menu3" aria-label="Tela 3 - Jogo"></button>
+      <button class="menu" id="menu4" aria-label="Tela 4 - Contas e Links"></button>
+
+    </div>
+
+    <script>
+      const crtScreen = document.getElementById("crtScreen");
+      const bgGlitchVideo = document.getElementById("bgGlitchVideo");
+      const bgRcaImg = document.getElementById("bgRcaImg");
+      const jogoTela = document.getElementById("jogoTela");
+
+      const camadasFundo = {
+        canalNoc: document.getElementById("bgVhs"),
+        canalP3ish: document.getElementById("bgP3ish"),
+        jogo: document.getElementById("bgJogo"),
+        links: document.getElementById("bgContas")
+      };
+
+      const principal = document.getElementById("botaoPrincipal");
+
+      const extras = [
+        document.getElementById("extra1"),
+        document.getElementById("extra2"),
+        document.getElementById("extra3"),
+        document.getElementById("extra4")
+      ];
+      const botoesMenu = {
+        canalNoc: document.getElementById("menu1"),
+        canalP3ish: document.getElementById("menu2"),
+        jogo: document.getElementById("menu3"),
+        links: document.getElementById("menu4")
+      };
+
+      let telaAtual = null;
+      let camadaFundoAtual = null;
+      let transicaoToken = 0;
+      let transicaoCleanupTimer = null;
+
+      let glitchAtivo = false;
+      let glitchVisivel = false;
+      let rcaVisivel = false;
+      let glitchTimeout = null;
+      let rcaTimeout = null;
+      let glitchToken = 0;
+
+      const CHANCE_GLITCH = 0.35; // 35% de chance por sorteio
+      const INTERVALO_MIN_GLITCH = 10000; // mínimo de 10s entre sorteios
+      const INTERVALO_VARIACAO_GLITCH = 14000; // +0 a 14s aleatórios (sorteio a cada 10s–24s)
+      const TEMPO_GLITCH_FALLBACK = 8000; // fallback caso onended não dispare
+      const TEMPO_RENDER_RCA_MS = 1500; // 1.5s de imagem renderRCA após o fim do glitch
+      const DURACAO_TRANSICAO_MS = 160;
+
+      // =========================================================================
+      // SISTEMA DE ÁUDIO (ruidoSFX contínuo, canalSFX, glitchSFX, teste RCA e música do jogo)
+      // =========================================================================
+      const sfx = (() => {
+        const VOLUME_TESTE_RCA = 0.22; // volume reduzido para o tom do Indian Head Test Pattern (0.0 a 1.0)
+
+        const audioCanal = new Audio("AUDIOS/canalSFX.mp3");
+        audioCanal.preload = "auto";
+
+        const audioGlitch = new Audio("AUDIOS/glitchSFX.mp3");
+        audioGlitch.preload = "auto";
+
+        const audioTesteRca = new Audio("AUDIOS/Indian%20Head%20Test%20Pattern%20SFX.MP3");
+        audioTesteRca.preload = "auto";
+        audioTesteRca.loop = true;
+        audioTesteRca.volume = VOLUME_TESTE_RCA;
+
+        const musicaJogo = new Audio("AUDIOS/Smilme%20-%20SONG.mp3");
+        musicaJogo.preload = "auto";
+        musicaJogo.loop = true;
+
+        // Ruído contínuo em thread dedicada de áudio (Web Audio API com fallback <audio loop>)
+        // Não depende de setTimeout na thread principal, então nunca para mesmo se o WASM do jogo travar a página
+        const audioRuidoFallback = new Audio("AUDIOS/ruidoSFX.mp3");
+        audioRuidoFallback.preload = "auto";
+        audioRuidoFallback.loop = true;
+
+        const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+        const podeUsarWebAudio = Boolean(AudioCtxClass && window.location.protocol !== "file:");
+        let ruidoCtx = null;
+        let ruidoBuffer = null;
+        let ruidoSource = null;
+        let carregandoBufferRuido = false;
+        let usandoWebAudioRuido = false;
+        let ruidoIniciado = false;
+
+        let glitchSfxAtivo = false;
+        let testeRcaAtivo = false;
+        let musicaJogoAtiva = false;
+
+        function calcularLimitesSemSilencio(buffer) {
+          const dados = buffer.getChannelData(0);
+          const taxa = buffer.sampleRate;
+          const limiteBusca = Math.min(Math.floor(taxa * 0.12), Math.floor(dados.length / 4));
+          const limiar = 0.0015;
+          let inicio = 0;
+          let fim = dados.length;
+
+          for (let i = 0; i < limiteBusca; i++) {
+            if (Math.abs(dados[i]) > limiar) {
+              inicio = i;
+              break;
+            }
+          }
+          for (let i = dados.length - 1; i >= dados.length - limiteBusca; i--) {
+            if (Math.abs(dados[i]) > limiar) {
+              fim = i + 1;
+              break;
+            }
+          }
+          return {
+            loopStart: inicio / taxa,
+            loopEnd: Math.max((inicio / taxa) + 0.1, fim / taxa)
+          };
+        }
+
+        function iniciarFonteWebAudio() {
+          if (!ruidoCtx || !ruidoBuffer || ruidoSource) return;
+          const src = ruidoCtx.createBufferSource();
+          src.buffer = ruidoBuffer;
+          const limites = calcularLimitesSemSilencio(ruidoBuffer);
+          src.loop = true;
+          src.loopStart = limites.loopStart;
+          src.loopEnd = limites.loopEnd;
+          src.connect(ruidoCtx.destination);
+          src.start(0, limites.loopStart);
+          ruidoSource = src;
+
+          if (ruidoCtx.state === "running") {
+            usandoWebAudioRuido = true;
+            ruidoIniciado = true;
+            if (!audioRuidoFallback.paused) {
+              audioRuidoFallback.pause();
+            }
+            removerDesbloqueioInteracao();
+          }
+        }
+
+        function prepararBufferWebAudio() {
+          if (!podeUsarWebAudio || carregandoBufferRuido || ruidoBuffer) return;
+          carregandoBufferRuido = true;
+          if (!ruidoCtx) {
+            try { ruidoCtx = new AudioCtxClass(); } catch {
+              carregandoBufferRuido = false;
+              return;
+            }
+            ruidoCtx.addEventListener("statechange", () => {
+              if (ruidoCtx.state === "running" && ruidoSource) {
+                usandoWebAudioRuido = true;
+                ruidoIniciado = true;
+                if (!audioRuidoFallback.paused) {
+                  audioRuidoFallback.pause();
+                }
+                removerDesbloqueioInteracao();
+              }
+            });
+          }
+
+          fetch("AUDIOS/ruidoSFX.mp3")
+            .then((r) => r.arrayBuffer())
+            .then((ab) => ruidoCtx.decodeAudioData(ab))
+            .then((decoded) => {
+              ruidoBuffer = decoded;
+              iniciarFonteWebAudio();
+            })
+            .catch(() => {
+              carregandoBufferRuido = false;
+            });
+        }
+
+        function tentarIniciarRuido() {
+          if (podeUsarWebAudio) {
+            prepararBufferWebAudio();
+            if (ruidoCtx && ruidoCtx.state === "suspended") {
+              ruidoCtx.resume().catch(() => {});
+            }
+            if (ruidoBuffer && !ruidoSource) {
+              iniciarFonteWebAudio();
+            }
+            if (usandoWebAudioRuido && ruidoCtx && ruidoCtx.state === "running") {
+              return;
+            }
+          }
+
+          // Fallback imediato em loop nativo (também roda em thread de mídia nativa sem depender de JS)
+          if (!usandoWebAudioRuido && audioRuidoFallback.paused) {
+            audioRuidoFallback.loop = true;
+            audioRuidoFallback.play().then(() => {
+              ruidoIniciado = true;
+              if (!podeUsarWebAudio) {
+                removerDesbloqueioInteracao();
+              }
+            }).catch(() => {});
+          }
+        }
+
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden && ruidoIniciado) {
+            tentarIniciarRuido();
+          }
+        });
+
+        const eventosDesbloqueio = ["pointerdown", "keydown", "touchstart", "click"];
+        function aoInteragirDesbloquear() {
+          tentarIniciarRuido();
+          if (glitchSfxAtivo && audioGlitch.paused) {
+            audioGlitch.play().catch(() => {});
+          }
+          if (testeRcaAtivo && audioTesteRca.paused) {
+            audioTesteRca.play().catch(() => {});
+          }
+          if (musicaJogoAtiva && musicaJogo.paused) {
+            musicaJogo.play().catch(() => {});
+          }
+        }
+        function removerDesbloqueioInteracao() {
+          eventosDesbloqueio.forEach((ev) => {
+            window.removeEventListener(ev, aoInteragirDesbloquear, true);
+          });
+        }
+        eventosDesbloqueio.forEach((ev) => {
+          window.addEventListener(ev, aoInteragirDesbloquear, true);
+        });
+
+        function tocarCanal() {
+          tentarIniciarRuido();
+          try { audioCanal.currentTime = 0; } catch {}
+          audioCanal.play().catch(() => {});
+        }
+
+        function iniciarGlitch() {
+          glitchSfxAtivo = true;
+          try { audioGlitch.currentTime = 0; } catch {}
+          audioGlitch.play().catch(() => {});
+        }
+
+        function pararGlitch() {
+          glitchSfxAtivo = false;
+          audioGlitch.pause();
+          try { audioGlitch.currentTime = 0; } catch {}
+        }
+
+        function iniciarTesteRca() {
+          testeRcaAtivo = true;
+          audioTesteRca.volume = VOLUME_TESTE_RCA;
+          try { audioTesteRca.currentTime = 0; } catch {}
+          audioTesteRca.play().catch(() => {});
+        }
+
+        function pararTesteRca() {
+          testeRcaAtivo = false;
+          audioTesteRca.pause();
+          try { audioTesteRca.currentTime = 0; } catch {}
+        }
+
+        function iniciarMusicaJogo() {
+          tentarIniciarRuido();
+          musicaJogoAtiva = true;
+          try { musicaJogo.currentTime = 0; } catch {}
+          musicaJogo.play().catch(() => {});
+        }
+
+        function pararMusicaJogo() {
+          if (!musicaJogoAtiva && musicaJogo.paused) return;
+          musicaJogoAtiva = false;
+          musicaJogo.pause();
+          try { musicaJogo.currentTime = 0; } catch {}
+        }
+
+        // Tenta iniciar o ruído ambiente assim que o site abre
+        tentarIniciarRuido();
+
+        return {
+          tocarCanal,
+          iniciarGlitch,
+          pararGlitch,
+          iniciarTesteRca,
+          pararTesteRca,
+          iniciarMusicaJogo,
+          pararMusicaJogo
+        };
+      })();
+
+      // Pré-decodifica imagens estáticas na GPU para evitar qualquer flash
+      [camadasFundo.jogo, bgRcaImg].forEach((img) => {
+        if (img && img.decode) img.decode().catch(() => {});
+      });
+
+      function prepararPrimeiroFrame(vid) {
+        const prime = () => {
+          if (vid.paused && vid.readyState < 2) {
+            try { vid.currentTime = 0.001; } catch {}
+          }
+        };
+        if (vid.readyState >= 1) {
+          prime();
+        } else {
+          vid.addEventListener("loadedmetadata", prime, { once: true });
+        }
+      }
+
+      function quandoVideoPronto(vid, callback) {
+        if (vid.readyState >= 2) {
+          callback();
+          return;
+        }
+        let concluido = false;
+        const finalizar = () => {
+          if (concluido) return;
+          concluido = true;
+          callback();
+        };
+        if ("requestVideoFrameCallback" in vid) {
+          vid.requestVideoFrameCallback(finalizar);
+        }
+        vid.addEventListener("loadeddata", finalizar, { once: true });
+        vid.addEventListener("playing", finalizar, { once: true });
+      }
+
+      // Fila sequencial para extrair os quadros dos vídeos na GPU um por vez,
+      // priorizando a página inicial (contasTV) sem sobrecarregar o decodificador
+      let cadeiaExtracaoQuadros = Promise.resolve();
+      function enfileirarExtracaoQuadros(tarefa) {
+        const promessa = cadeiaExtracaoQuadros.then(tarefa, tarefa);
+        cadeiaExtracaoQuadros = promessa.catch(() => {});
+        return promessa;
+      }
+
+      // =========================================================================
+      // LOOPER POR QUADROS PRÉ-DECODIFICADOS EM GPU (ImageBitmap + Canvas)
+      // Usado para vhsTV.mov (65 quadros), p3ishTV.mov (24 quadros) e
+      // contasTV.mov (28 quadros) a 24.000 fps: elimina 100% do seek/flush de
+      // <video>, passando do último quadro direto para o quadro 0 em 0ms.
+      // =========================================================================
+      function criarLooperCanvasQuadros(canvasEl, urlArquivo, totalQuadros, fps) {
+        const ctx = canvasEl.getContext("2d", { alpha: false });
+        const duracaoQuadroMs = 1000 / fps;
+        const cicloResetMs = totalQuadros * duracaoQuadroMs * 20;
+        const quadros = [];
+
+        let primeiroQuadroPronto = false;
+        let decodificacaoConcluida = false;
+        let modoFallbackVideo = false;
+        const filaPronto = [];
+
+        let ativo = false;
+        let pausadoParaGlitch = false;
+        let rafId = null;
+        let ultimoTempoMs = 0;
+        let tempoAcumuladoMs = 0;
+        let quadroDesenhado = -1;
+        let callbackFimDeCiclo = null;
+        let passoAlvoFim = null;
+
+        // Vídeo temporário invisível apenas para extrair os quadros exatos na GPU
+        const vidExtrator = document.createElement("video");
+        vidExtrator.muted = true;
+        vidExtrator.playsInline = true;
+        vidExtrator.preload = "auto";
+        vidExtrator.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;";
+        document.body.appendChild(vidExtrator);
+
+        function notificarPrimeiroQuadro() {
+          if (primeiroQuadroPronto) return;
+          primeiroQuadroPronto = true;
+          while (filaPronto.length > 0) {
+            const fn = filaPronto.shift();
+            fn();
+          }
+        }
+
+        function desenharQuadro(indice) {
+          if (quadros[indice]) {
+            ctx.drawImage(quadros[indice], 0, 0, canvasEl.width, canvasEl.height);
+            quadroDesenhado = indice;
+          }
+        }
+
+        const promessaDadosIniciais = new Promise((resolve, reject) => {
+          if (vidExtrator.readyState >= 2) {
+            resolve();
+            return;
+          }
+          vidExtrator.addEventListener("loadeddata", resolve, { once: true });
+          vidExtrator.addEventListener("error", reject, { once: true });
+        }).then(() => {
+          if (vidExtrator.videoWidth > 0 && vidExtrator.videoHeight > 0) {
+            canvasEl.width = vidExtrator.videoWidth;
+            canvasEl.height = vidExtrator.videoHeight;
+          }
+          // Garante o 1º frame desenhado imediatamente no canvas antes mesmo da fila terminar
+          ctx.drawImage(vidExtrator, 0, 0, canvasEl.width, canvasEl.height);
+          notificarPrimeiroQuadro();
+        });
+
+        vidExtrator.src = urlArquivo;
+        vidExtrator.load();
+
+        enfileirarExtracaoQuadros(async () => {
+          try {
+            await promessaDadosIniciais;
+
+            for (let i = 0; i < totalQuadros; i++) {
+              const tInicioQuadro = performance.now();
+              const alvoSeg = (i === 0) ? 0.010 : ((i + 0.4) / fps);
+
+              await new Promise((resolve) => {
+                let ok = false;
+                const concluir = () => {
+                  if (ok) return;
+                  ok = true;
+                  resolve();
+                };
+                vidExtrator.addEventListener("seeked", () => {
+                  setTimeout(concluir, 4);
+                }, { once: true });
+                vidExtrator.currentTime = alvoSeg;
+                setTimeout(concluir, 120);
+              });
+
+              let quadroGpu;
+              try {
+                quadroGpu = await createImageBitmap(vidExtrator);
+              } catch {
+                // Caso aberto via file:// (onde createImageBitmap bloqueia origem local),
+                // guarda o quadro já decodificado em um canvas offscreen na GPU
+                const bufferQuadro = document.createElement("canvas");
+                bufferQuadro.width = canvasEl.width;
+                bufferQuadro.height = canvasEl.height;
+                bufferQuadro.getContext("2d", { alpha: false }).drawImage(
+                  vidExtrator,
+                  0,
+                  0,
+                  bufferQuadro.width,
+                  bufferQuadro.height
+                );
+                quadroGpu = bufferQuadro;
+              }
+              quadros.push(quadroGpu);
+
+              // Se esta tela já estiver visível durante a extração inicial, anima os quadros em tempo real (24 fps)
+              if (ativo && !pausadoParaGlitch) {
+                ctx.drawImage(quadroGpu, 0, 0, canvasEl.width, canvasEl.height);
+                quadroDesenhado = i;
+                const decorrido = performance.now() - tInicioQuadro;
+                if (decorrido < duracaoQuadroMs) {
+                  await new Promise((r) => setTimeout(r, duracaoQuadroMs - decorrido));
+                }
+              }
+            }
+
+            decodificacaoConcluida = true;
+            tempoAcumuladoMs = 0;
+            ultimoTempoMs = performance.now();
+            if (quadroDesenhado < 0) {
+              desenharQuadro(0);
+            }
+
+            // Libera completamente o decodificador de vídeo após guardar os quadros na GPU
+            vidExtrator.pause();
+            vidExtrator.removeAttribute("src");
+            vidExtrator.load();
+            vidExtrator.remove();
+          } catch {
+            // Fallback seguro caso a extração não seja suportada
+            modoFallbackVideo = true;
+            vidExtrator.loop = true;
+            notificarPrimeiroQuadro();
+            if (ativo) vidExtrator.play().catch(() => {});
+          }
+        });
+
+        function loopCanvas(agora) {
+          if (!ativo) return;
+
+          if (modoFallbackVideo) {
+            if (vidExtrator.readyState >= 2) {
+              ctx.drawImage(vidExtrator, 0, 0, canvasEl.width, canvasEl.height);
+            }
+            rafId = requestAnimationFrame(loopCanvas);
+            return;
+          }
+
+          if (!pausadoParaGlitch && decodificacaoConcluida && quadros.length === totalQuadros) {
+            const delta = Math.min(100, Math.max(0, agora - ultimoTempoMs));
+            ultimoTempoMs = agora;
+            tempoAcumuladoMs += delta;
+
+            const passoGlobal = Math.floor(tempoAcumuladoMs / duracaoQuadroMs);
+
+            if (callbackFimDeCiclo && passoAlvoFim !== null && passoGlobal >= passoAlvoFim) {
+              const cb = callbackFimDeCiclo;
+              callbackFimDeCiclo = null;
+              passoAlvoFim = null;
+              pausadoParaGlitch = true;
+              tempoAcumuladoMs = 0;
+              cb();
+            } else {
+              const idx = passoGlobal % totalQuadros;
+              if (idx !== quadroDesenhado) {
+                desenharQuadro(idx);
+              }
+              if (!callbackFimDeCiclo && tempoAcumuladoMs >= cicloResetMs) {
+                tempoAcumuladoMs -= cicloResetMs;
+              }
+            }
+          } else {
+            ultimoTempoMs = agora;
+          }
+
+          rafId = requestAnimationFrame(loopCanvas);
+        }
+
+        function play() {
+          pausadoParaGlitch = false;
+          if (modoFallbackVideo && vidExtrator.paused) {
+            vidExtrator.play().catch(() => {});
+          }
+          if (!ativo) {
+            ativo = true;
+            ultimoTempoMs = performance.now();
+            if (rafId !== null) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(loopCanvas);
+          }
+        }
+
+        function pause() {
+          ativo = false;
+          pausadoParaGlitch = false;
+          callbackFimDeCiclo = null;
+          passoAlvoFim = null;
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+          if (modoFallbackVideo) {
+            vidExtrator.pause();
+          }
+        }
+
+        function quandoPronto(cb) {
+          if (primeiroQuadroPronto) {
+            cb();
+          } else {
+            filaPronto.push(cb);
+          }
+        }
+
+        function aoTerminarCicloAtual(cb) {
+          if (modoFallbackVideo) {
+            vidExtrator.loop = false;
+            vidExtrator.onended = () => {
+              vidExtrator.onended = null;
+              cb();
+            };
+            return;
+          }
+          const passoAtual = Math.floor(tempoAcumuladoMs / duracaoQuadroMs);
+          passoAlvoFim = (Math.floor(passoAtual / totalQuadros) + 1) * totalQuadros;
+          callbackFimDeCiclo = cb;
+        }
+
+        function cancelarAgendamentoFim() {
+          callbackFimDeCiclo = null;
+          passoAlvoFim = null;
+          pausadoParaGlitch = false;
+          if (modoFallbackVideo) {
+            vidExtrator.onended = null;
+            vidExtrator.loop = true;
+          }
+        }
+
+        function retomarAposGlitch(cbPronto) {
+          callbackFimDeCiclo = null;
+          passoAlvoFim = null;
+          pausadoParaGlitch = false;
+          tempoAcumuladoMs = 0;
+          ultimoTempoMs = performance.now();
+          if (decodificacaoConcluida && quadros.length > 0) {
+            desenharQuadro(0);
+          }
+          play();
+          requestAnimationFrame(() => cbPronto());
+        }
+
+        return {
+          play,
+          pause,
+          quandoPronto,
+          aoTerminarCicloAtual,
+          cancelarAgendamentoFim,
+          retomarAposGlitch
+        };
+      }
+
+      // Ordem de criação prioriza a página inicial (links -> contasTV.mov) na fila de decodificação
+      const looperLinks = criarLooperCanvasQuadros(
+        document.getElementById("bgContas"),
+        "VIDEOS/contasTV.mov",
+        28,
+        24
+      );
+      const looperP3ish = criarLooperCanvasQuadros(
+        document.getElementById("bgP3ish"),
+        "VIDEOS/p3ishTV.mov",
+        24,
+        24
+      );
+      const looperVhs = criarLooperCanvasQuadros(
+        document.getElementById("bgVhs"),
+        "VIDEOS/vhsTV.mov",
+        65,
+        24
+      );
+
+      const loopers = {
+        canalNoc: looperVhs,
+        canalP3ish: looperP3ish,
+        links: looperLinks
+      };
+
+      // =========================================================================
+      // JOGO GODOT 4:3 — CARREGADO SOMENTE SOB DEMANDA NA 3ª TELA (SEM TELA CHEIA)
+      // Usa a tela de carregamento própria já programada dentro do export_web.
+      // =========================================================================
+      const JOGO_ATIVADO = true;
+
+      const jogo = (() => {
+        const frame = document.getElementById("jogoFrame");
+        let ativo = false;
+        let carregamentoIniciado = false;
+        let timerInicioIframe = null;
+
+        function enviarEstadoAtivo(estado) {
+          if (!JOGO_ATIVADO || !carregamentoIniciado) return;
+          try {
+            if (frame.contentWindow) {
+              frame.contentWindow.postMessage({ type: "godot-set-active", active: estado }, "*");
+            }
+          } catch {}
+        }
+
+        function focarJogo() {
+          if (!JOGO_ATIVADO || !ativo) return;
+          frame.focus();
+          try {
+            if (frame.contentWindow) {
+              frame.contentWindow.focus();
+            }
+          } catch {}
+        }
+
+        frame.addEventListener("load", () => {
+          if (!JOGO_ATIVADO || !carregamentoIniciado) return;
+          enviarEstadoAtivo(ativo);
+          if (ativo) focarJogo();
+        });
+
+        function ativar() {
+          if (!JOGO_ATIVADO || ativo) return;
+          ativo = true;
+          jogoTela.classList.add("ativo");
+
+          if (!carregamentoIniciado) {
+            if (timerInicioIframe !== null) clearTimeout(timerInicioIframe);
+            // Aguarda 80ms para a troca de canal da TV concluir antes de iniciar o carregamento da Godot
+            timerInicioIframe = setTimeout(() => {
+              timerInicioIframe = null;
+              if (!ativo || carregamentoIniciado) return;
+              carregamentoIniciado = true;
+              frame.src = frame.dataset.src;
+            }, 80);
+          } else {
+            enviarEstadoAtivo(true);
+            focarJogo();
+          }
+        }
+
+        function desativar() {
+          if (!ativo) return;
+          ativo = false;
+          if (timerInicioIframe !== null) {
+            clearTimeout(timerInicioIframe);
+            timerInicioIframe = null;
+          }
+          jogoTela.classList.remove("ativo");
+          enviarEstadoAtivo(false);
+        }
+
+        return { ativar, desativar };
+      })();
+
+      const telas = {
+
+        canalNoc:{
+          videoGlitchFundo:"VIDEOS/vhsGLITCH.mov",
+
+          link:"https://www.youtube.com/@noctist_t",
+          linkGlitch:"https://music.youtube.com/playlist?list=PL-uT8UAGj3IXYc8xOje2ilSxpYuc8gVKb",
+
+          // Botão sobre a fita VHS (troca para a playlist durante o glitch)
+          botao:{
+            left:"15.0%",
+            top:"16.5%",
+            width:"66.0%",
+            height:"64.0%"
+          }
+        },
+
+        canalP3ish:{
+          videoGlitchFundo:"VIDEOS/p3ishGLITCH.mov",
+
+          link:"https://www.youtube.com/@p3ish",
+
+          // Botão sobre o texto "Acessar Canal" na janela do Windows Media Player
+          botao:{
+            left:"67.8%",
+            top:"11.8%",
+            width:"17.0%",
+            height:"17.9%"
+          }
+        },
+
+        jogo:{
+          tipo:"jogo"
+        },
+
+        links:{
+          videoGlitchFundo:"VIDEOS/contasGLITCH.mov",
+
+          // Botões sobre cada pixel art das redes sociais (X, Instagram, Twitch, Steam)
+          botoes:[
+            {
+              link:"https://x.com/noctist_t",
+              left:"15.0%",
+              top:"58.0%",
+              width:"10.3%",
+              height:"15.5%"
+            },
+            {
+              link:"https://www.instagram.com/noctist_t/",
+              left:"34.0%",
+              top:"58.0%",
+              width:"10.3%",
+              height:"15.5%"
+            },
+            {
+              link:"https://www.twitch.tv/noctist_t/",
+              left:"53.0%",
+              top:"58.0%",
+              width:"9.8%",
+              height:"15.5%"
+            },
+            {
+              link:"https://steamcommunity.com/id/noctist_t/",
+              left:"71.6%",
+              top:"58.0%",
+              width:"10.2%",
+              height:"15.5%"
+            }
+          ]
+        }
+      };
+
+      function atualizarBotoesMenu(telaAtiva){
+        Object.entries(botoesMenu).forEach(([nomeTela, botao])=>{
+          const ehTelaAtual = nomeTela === telaAtiva;
+          botao.style.display = ehTelaAtual ? "none" : "block";
+          botao.disabled = ehTelaAtual;
+        });
+      }
+
+      function atualizarSombraCrt(){
+        // Mantido por compatibilidade (a sombra interna do vidro CRT já é aplicada diretamente em #jogoTela::after)
+      }
+
+      function atualizarLinkBotaoPrincipal(){
+        const tela = telas[telaAtual];
+        if(!tela || !tela.botao) return;
+        const urlDestino = (glitchVisivel && tela.linkGlitch) ? tela.linkGlitch : tela.link;
+        principal.onclick = function(){
+          window.open(urlDestino, "_blank");
+        };
+      }
+
+      function obterLooperTela(nomeTela){
+        return loopers[nomeTela] || null;
+      }
+
+      function restaurarLoopsPadrao(){
+        Object.values(loopers).forEach((lp)=>lp.cancelarAgendamentoFim());
+      }
+
+      function aplicarBotoesInterativos(tela){
+        extras.forEach((botao)=>{
+          botao.style.display = "none";
+        });
+        principal.style.display = "none";
+
+        // Enquanto a tela de teste renderRCA estiver visível pós-glitch, oculta cliques da tela interna
+        if(!tela || rcaVisivel) return;
+
+        if(tela.botao){
+          principal.style.display = "block";
+          principal.style.left = tela.botao.left;
+          principal.style.top = tela.botao.top;
+          principal.style.width = tela.botao.width;
+          principal.style.height = tela.botao.height;
+          atualizarLinkBotaoPrincipal();
+        } else if(tela.botoes){
+          tela.botoes.forEach((dados, i)=>{
+            const botao = extras[i];
+            botao.style.display = "block";
+            botao.style.left = dados.left;
+            botao.style.top = dados.top;
+            botao.style.width = dados.width;
+            botao.style.height = dados.height;
+            botao.onclick = function(){
+              window.open(dados.link || tela.link, "_blank");
+            };
+          });
+        }
+      }
+
+      function encerrarGlitch(){
+        glitchToken++;
+        if(glitchTimeout){
+          clearTimeout(glitchTimeout);
+          glitchTimeout = null;
+        }
+        if(rcaTimeout){
+          clearTimeout(rcaTimeout);
+          rcaTimeout = null;
+        }
+        restaurarLoopsPadrao();
+        bgGlitchVideo.onplaying = null;
+        bgGlitchVideo.onended = null;
+        bgGlitchVideo.onerror = null;
+        bgGlitchVideo.pause();
+        bgGlitchVideo.classList.remove("ativo");
+        bgRcaImg.classList.remove("ativo");
+        sfx.pararGlitch();
+        sfx.pararTesteRca();
+        glitchAtivo = false;
+        glitchVisivel = false;
+        rcaVisivel = false;
+        aplicarBotoesInterativos(telas[telaAtual]);
+        atualizarSombraCrt();
+      }
+
+      function ativarTransicaoVisual(nome, tela, token){
+        if(token !== transicaoToken) return;
+
+        const novaCamada = camadasFundo[nome];
+        const camadaAnterior = camadaFundoAtual;
+        const primeiraCarga = !camadaAnterior;
+
+        if(transicaoCleanupTimer){
+          clearTimeout(transicaoCleanupTimer);
+          transicaoCleanupTimer = null;
+        }
+
+        // Limpa qualquer camada antiga em estado 'saindo' que não seja a atual nem a nova
+        Object.entries(camadasFundo).forEach(([nomeCamada, camada])=>{
+          if(camada !== camadaAnterior && camada !== novaCamada){
+            camada.classList.remove("ativa", "saindo", "sem-transicao");
+            if(loopers[nomeCamada]){
+              loopers[nomeCamada].pause();
+            }
+          }
+        });
+
+        if(camadaAnterior && camadaAnterior !== novaCamada){
+          camadaAnterior.classList.remove("ativa");
+          camadaAnterior.classList.add("saindo");
+        }
+
+        if(primeiraCarga){
+          novaCamada.classList.add("sem-transicao");
+        }
+        novaCamada.classList.remove("saindo");
+        novaCamada.classList.add("ativa");
+
+        if(primeiraCarga){
+          requestAnimationFrame(()=>{
+            novaCamada.classList.remove("sem-transicao");
+          });
+        }
+
+        camadaFundoAtual = novaCamada;
+
+        // Inicia o looper da tela ativa
+        const looperAtual = obterLooperTela(nome);
+        if(looperAtual){
+          looperAtual.play();
+        }
+
+        // Jogo Godot na tela 3
+        if(tela.tipo === "jogo"){
+          jogo.ativar();
+        } else {
+          jogo.desativar();
+        }
+
+        atualizarSombraCrt();
+        aplicarBotoesInterativos(tela);
+
+        // Após a nova camada cobrir 100%, recolhe e pausa os loopers das telas anteriores sem piscar
+        transicaoCleanupTimer = setTimeout(()=>{
+          transicaoCleanupTimer = null;
+          if(camadaAnterior && camadaAnterior !== camadaFundoAtual){
+            camadaAnterior.classList.remove("saindo");
+          }
+          Object.entries(loopers).forEach(([nomeLooper, lp])=>{
+            if(nomeLooper !== telaAtual){
+              lp.pause();
+            }
+          });
+        }, DURACAO_TRANSICAO_MS);
+      }
+
+      function carregarTela(nome){
+
+        if(nome === telaAtual) return;
+
+        encerrarGlitch();
+
+        telaAtual = nome;
+        const token = ++transicaoToken;
+
+        // Toca 'Smilme - SONG' em loop junto com ruidoSFX apenas enquanto estiver na página do jogo
+        if(nome === "jogo"){
+          sfx.iniciarMusicaJogo();
+        } else {
+          sfx.pararMusicaJogo();
+        }
+
+        atualizarBotoesMenu(nome);
+
+        const tela = telas[nome];
+        const looperDestino = obterLooperTela(nome);
+
+        if(looperDestino){
+          looperDestino.play();
+          looperDestino.quandoPronto(()=>{
+            if(token !== transicaoToken) return;
+            ativarTransicaoVisual(nome, tela, token);
+          });
+        } else {
+          ativarTransicaoVisual(nome, tela, token);
+        }
+
+      }
+
+      // Página inicial ao abrir o site (4º botão: contasTV)
+      // Nota: o jogo NÃO é pré-carregado ao abrir o site para não travar a página;
+      // ele só inicia o carregamento quando o usuário clicar no 3º botão.
+      carregarTela("links");
+
+      function trocarTelaPorBotao(evento, nome){
+        evento.currentTarget.blur();
+        if(nome === telaAtual) return;
+        sfx.tocarCanal();
+        carregarTela(nome);
+      }
+
+      document.getElementById("menu1").onclick = (e)=>trocarTelaPorBotao(e, "canalNoc");
+
+      document.getElementById("menu2").onclick = (e)=>trocarTelaPorBotao(e, "canalP3ish");
+
+      document.getElementById("menu3").onclick = (e)=>trocarTelaPorBotao(e, "jogo");
+
+      document.getElementById("menu4").onclick = (e)=>trocarTelaPorBotao(e, "links");
+
+      function finalizarGlitchRetomandoPadrao(looperPadrao, token){
+        if(token !== glitchToken) return;
+
+        looperPadrao.retomarAposGlitch(()=>{
+          if(token !== glitchToken) return;
+          encerrarGlitch();
+        });
+      }
+
+      function mostrarRenderRcaAposGlitch(looperPadrao, token){
+        if(token !== glitchToken) return;
+
+        if(glitchTimeout){
+          clearTimeout(glitchTimeout);
+          glitchTimeout = null;
+        }
+
+        // Exibe renderRCA.png por cima antes de recolher o vídeo de glitch (zero frame preto)
+        rcaVisivel = true;
+        glitchVisivel = false;
+        bgRcaImg.classList.add("ativo");
+        sfx.pararGlitch();
+        sfx.iniciarTesteRca();
+        aplicarBotoesInterativos(telas[telaAtual]);
+
+        requestAnimationFrame(()=>{
+          if(token !== glitchToken) return;
+          bgGlitchVideo.onended = null;
+          bgGlitchVideo.onerror = null;
+          bgGlitchVideo.pause();
+          bgGlitchVideo.classList.remove("ativo");
+        });
+
+        rcaTimeout = setTimeout(()=>{
+          rcaTimeout = null;
+          if(token !== glitchToken) return;
+          finalizarGlitchRetomandoPadrao(looperPadrao, token);
+        }, TEMPO_RENDER_RCA_MS);
+      }
+
+      function agendarGlitchNoFimDoVideo(){
+
+        const tela = telas[telaAtual];
+        const looperPadrao = obterLooperTela(telaAtual);
+        const srcGlitch = tela ? tela.videoGlitchFundo : null;
+
+        if(glitchAtivo || !tela || !srcGlitch || !looperPadrao) return;
+
+        glitchAtivo = true;
+        glitchVisivel = false;
+        rcaVisivel = false;
+        const token = ++glitchToken;
+
+        // Pré-carrega e deixa o 1º frame do glitch pronto na memória antes do vídeo padrão terminar
+        bgGlitchVideo.loop = false;
+        if(bgGlitchVideo.dataset.srcAtual !== srcGlitch){
+          bgGlitchVideo.dataset.srcAtual = srcGlitch;
+          bgGlitchVideo.src = srcGlitch;
+          bgGlitchVideo.load();
+        } else {
+          try { bgGlitchVideo.currentTime = 0; } catch {}
+        }
+        prepararPrimeiroFrame(bgGlitchVideo);
+
+        quandoVideoPronto(bgGlitchVideo, ()=>{
+          if(token !== glitchToken) return;
+
+          const iniciarGlitchAgora = ()=>{
+            if(token !== glitchToken) return;
+
+            glitchVisivel = true;
+            bgGlitchVideo.classList.add("ativo");
+            sfx.iniciarGlitch();
+            atualizarLinkBotaoPrincipal();
+            atualizarSombraCrt();
+
+            bgGlitchVideo.onended = ()=>{
+              if(token !== glitchToken) return;
+              mostrarRenderRcaAposGlitch(looperPadrao, token);
+            };
+
+            bgGlitchVideo.onerror = ()=>{
+              if(token !== glitchToken) return;
+              finalizarGlitchRetomandoPadrao(looperPadrao, token);
+            };
+
+            bgGlitchVideo.play().catch(()=>{
+              if(token === glitchToken) finalizarGlitchRetomandoPadrao(looperPadrao, token);
+            });
+
+            glitchTimeout = setTimeout(()=>{
+              if(token === glitchToken) mostrarRenderRcaAposGlitch(looperPadrao, token);
+            }, TEMPO_GLITCH_FALLBACK);
+          };
+
+          // Ao chegar ao último quadro do ciclo atual, o looper aciona o glitch em vez de reiniciar o loop
+          looperPadrao.aoTerminarCicloAtual(iniciarGlitchAgora);
+        });
+
+      }
+
+      function iniciarEventosAleatorios(){
+
+        const tempo = INTERVALO_MIN_GLITCH + Math.random()*INTERVALO_VARIACAO_GLITCH;
+
+        setTimeout(()=>{
+
+          if(Math.random() < CHANCE_GLITCH){
+
+            agendarGlitchNoFimDoVideo();
+
+          }
+
+          iniciarEventosAleatorios();
+
+        },tempo);
+
+      }
+
+      iniciarEventosAleatorios();
+
+    </script>
+  </body>
+</html>
